@@ -82,34 +82,6 @@ def _proc_running(name):
         return False
 
 
-def fortinet_state():
-    if not shutil.which("forticlient"):
-        return "not found"
-    r = _run(["forticlient", "vpn", "status"])
-    text = ""
-    if r is not None:
-        text = "%s\n%s" % (r.stdout or "", r.stderr or "")
-    low = text.lower()
-    match = re.search(r"vpn status:\s*(\w+)", low)
-    if match:
-        state = match.group(1)
-        if state == "connected":
-            return "up"
-        if state == "connecting":
-            return "connecting"
-        if state == "disconnected":
-            return "down"
-    if "disconnected" in low:
-        return "down"
-    if re.search(r"\bconnected\b", low):
-        return "up"
-    for name in _ifaces():
-        n = name.lower()
-        if n.startswith(("fct", "forti", "sslvpn")) or "forti" in n:
-            return "up"
-    return "down"
-
-
 def _zerotier_cli(cli, *args):
     r = _run([cli, *args])
     if r is not None and r.returncode == 0:
@@ -176,10 +148,23 @@ def zerotier_state():
     return "down"
 
 
+def strongswan_state():
+    """strongSwan (swanctl) VPN: up when its installed routes exist.
+
+    charon puts routes for established tunnels in routing table 220, which
+    a normal user can read (no sudo needed)."""
+    if not shutil.which("swanctl"):
+        return "not found"
+    r = _run(["ip", "route", "show", "table", "220"])
+    if r is not None and r.returncode == 0 and (r.stdout or "").strip():
+        return "up"
+    return "down"
+
+
 def vpn_lines():
     return [
-        "Fortinet : %s" % fortinet_state(),
-        "ZeroTier : %s" % zerotier_state(),
+        "strongSwan : %s" % strongswan_state(),
+        "ZeroTier   : %s" % zerotier_state(),
     ]
 
 
