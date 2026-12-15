@@ -6,6 +6,9 @@ clients:
   lab:
     username: kubeadmin
     password_file: ~/.ssh/.lab_pass
+    # Optional (client or cluster level): reach the API through a proxy, e.g. an
+    # `ssh -D 1080 user@jumphost` tunnel. Saved as proxy-url in the kubeconfig.
+    # proxy_url: socks5://127.0.0.1:1080
     groups:
       Non-prod:
         - id: lab-nn

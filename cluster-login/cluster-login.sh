@@ -84,6 +84,7 @@ def attach_client_defaults(client, spec, cluster):
     cluster["_password_file"] = cluster.get("password_file") or spec.get("password_file") or ""
     if "insecure_skip_tls_verify" not in cluster and "insecure_skip_tls_verify" in spec:
         cluster["insecure_skip_tls_verify"] = spec.get("insecure_skip_tls_verify")
+    cluster["_proxy_url"] = cluster.get("proxy_url") or spec.get("proxy_url") or ""
     return cluster
 
 if cmd == "clients":
@@ -469,11 +470,17 @@ print_login_result() {
 
 login_oc_password() {
     local server=$1 username=$2 insecure=$3 desired=$4 client=$5
-    local explicit=${6:-}
+    local explicit=${6:-} proxy=${7:-}
     local cmd=(oc login "$server" --username "$username")
     local passfile="" password=""
+    local envs=(KUBECONFIG="$KUBECONFIG_PATH")
     if [[ "$insecure" == "true" || "$insecure" == "True" ]]; then
         cmd+=(--insecure-skip-tls-verify)
+    fi
+    # Optional proxy (e.g. socks5://127.0.0.1:1080 from an SSH -D tunnel).
+    # socks5 lets the proxy side resolve the API hostname.
+    if [[ -n "$proxy" ]]; then
+        envs+=(HTTPS_PROXY="$proxy" NO_PROXY=localhost,127.0.0.1)
     fi
     if passfile=$(pass_file_for "$client" "$explicit"); then
         password=$(<"$passfile")
@@ -482,6 +489,7 @@ login_oc_password() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "Dry run — would run:"
         echo "  ${cmd[*]}"
+        [[ -n "$proxy" ]] && echo "  via proxy: $proxy (also saved as proxy-url in the kubeconfig)"
         if [[ -n "$passfile" ]]; then
             echo "  password: file $passfile"
         else
@@ -492,12 +500,20 @@ login_oc_password() {
     ensure_kubeconfig
     echo
     if [[ -n "$password" ]]; then
-        KUBECONFIG="$KUBECONFIG_PATH" "${cmd[@]}" --password "$password"
+        env "${envs[@]}" "${cmd[@]}" --password "$password"
     else
         echo "No password file for $client. Enter it now, or run: cluster-login set-password $client"
-        KUBECONFIG="$KUBECONFIG_PATH" "${cmd[@]}"
+        env "${envs[@]}" "${cmd[@]}"
     fi
     set_context_name "$desired"
+    if [[ -n "$proxy" ]]; then
+        # Save the proxy on this cluster entry so later oc/kubectl calls use it too.
+        local kcluster
+        kcluster=$(KUBECONFIG="$KUBECONFIG_PATH" oc config view --minify -o jsonpath='{.clusters[0].name}' 2>/dev/null || true)
+        if [[ -n "$kcluster" ]]; then
+            KUBECONFIG="$KUBECONFIG_PATH" oc config set "clusters.$kcluster.proxy-url" "$proxy" >/dev/null
+        fi
+    fi
     print_login_result
 }
 
@@ -562,6 +578,7 @@ login_from_json() {
     insecure=$(python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("insecure_skip_tls_verify") or "").lower())' <<<"$json")
     passfile=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("_password_file") or "")' <<<"$json")
     lke_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("lke_id") or "")' <<<"$json")
+    proxy=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("_proxy_url") or "")' <<<"$json")
     desired="${client,,}-$id"
     case "$auth" in
         oc-password)
@@ -569,7 +586,7 @@ login_from_json() {
                 echo "Catalog entry $id needs username and server for oc-password." >&2
                 exit 1
             fi
-            login_oc_password "$server" "$username" "$insecure" "$desired" "$client" "$passfile"
+            login_oc_password "$server" "$username" "$insecure" "$desired" "$client" "$passfile" "$proxy"
             ;;
         kubeconfig)
             if [[ -z "$kubeconfig" ]]; then
